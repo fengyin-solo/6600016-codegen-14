@@ -1,7 +1,17 @@
-import { ref, computed } from 'vue'
+import { ref, computed, reactive } from 'vue'
 import { defineStore } from 'pinia'
 import { MORSE_TABLE, REVERSE_TABLE, textToMorse, morseToText } from '../utils/morse-code'
-import type { TrainMode, HistoryEntry } from '../types'
+import type { TrainMode, HistoryEntry, BlindChallengeState, BlindLevelConfig } from '../types'
+
+const BLIND_LEVEL_CONFIGS: BlindLevelConfig[] = [
+  { level: 1, name: '入门', charCount: 1, wpm: 10, streakToUpgrade: 3, charPool: 'ETIANMSURWDKGOHVF' },
+  { level: 2, name: '初级', charCount: 1, wpm: 12, streakToUpgrade: 3, charPool: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' },
+  { level: 3, name: '中级', charCount: 2, wpm: 15, streakToUpgrade: 5, charPool: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' },
+  { level: 4, name: '进阶', charCount: 3, wpm: 18, streakToUpgrade: 5, charPool: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' },
+  { level: 5, name: '高级', charCount: 4, wpm: 22, streakToUpgrade: 7, charPool: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' },
+  { level: 6, name: '专家', charCount: 5, wpm: 25, streakToUpgrade: 10, charPool: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' },
+  { level: 7, name: '大师', charCount: 6, wpm: 30, streakToUpgrade: 999, charPool: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' },
+]
 
 export const useMorseStore = defineStore('morse', () => {
   const inputText = ref('')
@@ -18,6 +28,20 @@ export const useMorseStore = defineStore('morse', () => {
   const isPlaying = ref(false)
   let audioCtx: AudioContext | null = null
   let currentOscillator: OscillatorNode | null = null
+
+  const blindChallenge = reactive<BlindChallengeState>({
+    active: false,
+    level: 1,
+    streak: 0,
+    maxStreak: 0,
+    quizText: '',
+    userAnswer: '',
+    answerInputMode: 'text',
+  })
+
+  const currentBlindLevelConfig = computed(() => {
+    return BLIND_LEVEL_CONFIGS.find(c => c.level === blindChallenge.level) || BLIND_LEVEL_CONFIGS[0]
+  })
 
   const dotDuration = computed(() => 1200 / wpm.value)
 
@@ -90,10 +114,81 @@ export const useMorseStore = defineStore('morse', () => {
     history.value = []
   }
 
+  function generateBlindQuiz() {
+    const config = currentBlindLevelConfig.value
+    const pool = config.charPool
+    let text = ''
+    for (let i = 0; i < config.charCount; i++) {
+      text += pool[Math.floor(Math.random() * pool.length)]
+    }
+    blindChallenge.quizText = text
+    blindChallenge.userAnswer = ''
+  }
+
+  async function playBlindAudio() {
+    const config = currentBlindLevelConfig.value
+    const originalWpm = wpm.value
+    wpm.value = config.wpm
+    const morse = textToMorse(blindChallenge.quizText)
+    await playMorse(morse)
+    wpm.value = originalWpm
+  }
+
+  function checkBlindAnswer() {
+    const userInput = blindChallenge.userAnswer.trim().toUpperCase()
+    const correct = userInput === blindChallenge.quizText
+    const previousStreak = blindChallenge.streak
+
+    if (correct) {
+      blindChallenge.streak++
+      if (blindChallenge.streak > blindChallenge.maxStreak) {
+        blindChallenge.maxStreak = blindChallenge.streak
+      }
+      const config = currentBlindLevelConfig.value
+      if (blindChallenge.streak >= config.streakToUpgrade && blindChallenge.level < BLIND_LEVEL_CONFIGS.length) {
+        blindChallenge.level++
+        blindChallenge.streak = 0
+      }
+    } else {
+      blindChallenge.streak = 0
+      if (blindChallenge.level > 1 && previousStreak === 0) {
+        blindChallenge.level--
+      }
+    }
+
+    history.value.unshift({
+      id: Date.now(),
+      input: '[盲听]',
+      output: `${blindChallenge.quizText} | ${userInput}`,
+      correct,
+      timestamp: Date.now(),
+    })
+
+    generateBlindQuiz()
+    return correct
+  }
+
+  function startBlindChallenge() {
+    blindChallenge.active = true
+    blindChallenge.level = 1
+    blindChallenge.streak = 0
+    blindChallenge.maxStreak = 0
+    generateBlindQuiz()
+  }
+
+  function stopBlindChallenge() {
+    blindChallenge.active = false
+    blindChallenge.quizText = ''
+    blindChallenge.userAnswer = ''
+  }
+
   return {
     inputText, morseOutput, decodedText, wpm, frequency, volume,
     trainMode, history, quizChar, userAnswer, score, isPlaying,
     dotDuration, encode, decode, playMorse, playTone,
-    generateQuiz, checkAnswer, resetScore
+    generateQuiz, checkAnswer, resetScore,
+    blindChallenge, currentBlindLevelConfig,
+    generateBlindQuiz, playBlindAudio, checkBlindAnswer,
+    startBlindChallenge, stopBlindChallenge,
   }
 })
